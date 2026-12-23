@@ -197,19 +197,24 @@ class ImagePreview(ttk.LabelFrame):
 
         self._cancel_pending_zoom()
         self.canvas.update_idletasks()
-        self.scale = min(
+        self.scale = self._fitting_scale()
+        self.fits_window = True
+        self._show()
+
+    def _fitting_scale(self) -> float:
+        return min(
             1.0,
             max(1, self.canvas.winfo_width() - FIT_MARGIN) / self.image.width,
             max(1, self.canvas.winfo_height() - FIT_MARGIN) / self.image.height,
         )
-        self.fits_window = True
-        self._show()
 
     def zoom_at(self, factor: float, x: float, y: float) -> None:
         """Zoom while keeping the image point under a canvas point in place."""
         if self.image is None:
             return
-        scale = max(MIN_ZOOM, min(MAX_ZOOM, self.scale * factor))
+        # Large images can be smaller than that when they fit the window.
+        lowest = min(MIN_ZOOM, self._fitting_scale())
+        scale = max(lowest, min(MAX_ZOOM, self.scale * factor))
         if scale == self.scale:
             return
 

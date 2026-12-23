@@ -1,7 +1,7 @@
 # Maze Segmentation Desktop App
 
-A Tkinter desktop app for segmenting maze images. Open a PNG and pick one or
-more hallway ground colors, and optionally wall colors, from the image. Adjust
+A Tkinter desktop app for segmenting maze images. Open a PNG, crop it,
+and load a color preset or pick the ground and wall colors from the image. Adjust
 the threshold slider, then inspect and save the bitmap of walls or the connected
 regions. Each image preview zooms on its own.
 
@@ -11,6 +11,13 @@ regions. Each image preview zooms on its own.
 python -m pip install -r requirements.txt
 python maze_viewer.py
 ```
+
+## Opening an image
+
+**Open image…** first shows the image with a crop box. Drag a new box, or drag its
+edges and corners, then press **Import** (or Enter). To import everything, press
+**Import** right away. Smaller parts are quicker to work with. To choose another
+part, open the image again.
 
 ## Ground and wall colors
 
@@ -36,6 +43,8 @@ Each list has the same controls:
   Ctrl-click to select several, Shift-click for a run, or press Ctrl+A for all.
 - **Right-click** a swatch and choose **Remove** to remove it. If it is one of
   several selected colors, they are all removed. The Delete key does the same.
+- **Ctrl+Z** takes back the last pick or removal in either list, one step at a time.
+  Loading a preset starts over.
 
 A box merges colors that are at most 24 apart in red, green, and blue into the
 most common one, and skips those already covered by the list. The first merge
@@ -53,11 +62,15 @@ removes the chosen preset.
 The `tlo` preset is loaded when the app starts, if it exists. To use another one,
 change `DEFAULT_PRESET` in `maze_viewer.py`.
 
+Presets can contain color ranges, such as `#500000-#ff4b4b`, which match every color
+between both ends in red, green, and blue. `tlo` uses a few of them to recognize the
+yellow and red walls. A range is shown as a swatch with both ends.
+
 A preset can also have an `outline`: the colors of a closed line around the maze.
 That line and everything outside it are then masked out: they are gray in the
-results, and neither wall nor walkable. The `tlo` preset has the blue of the clover's edge. Add
-an outline to another preset by editing `presets.json`; copies saved from a preset
-keep it.
+results, and neither wall nor walkable. This also works if you import only a part of
+the image. The `tlo` preset has the blue of the clover's edge. Add an outline to
+another preset by editing `presets.json`; copies saved from a preset keep it.
 
 Presets are kept in `presets.json` in the repo folder, so they can be committed
 and shared. A packaged executable keeps its own `presets.json` beside it.
@@ -67,9 +80,10 @@ and shared. A packaged executable keeps its own `presets.json` beside it.
 Results update automatically when a setting changes. Right-click a setting's
 slider or box and choose **Reset** to restore its default.
 
-Leave **Smoothing** at 0 for detailed maps. Smoothing erases walls and paths that
-are only one or two pixels wide. For the best result, capture the map zoomed in, so
-that each block of the maze is several pixels wide.
+**Smoothing** removes specks, and lines that are one or two pixels wide, such as
+those drawn across the map. It suits images in which each block of the maze is about
+10 pixels wide. Set it to 0 for images with much smaller blocks, whose walls and
+paths it would erase.
 
 Messages, such as the number of regions found or where a file was saved, are
 printed in the terminal. Errors that stop an action open a dialog.
@@ -95,27 +109,21 @@ walkable area. Transparent areas of the opened PNG are treated as black.
 - `ui/` contains its parts:
   - `image_preview.py` is a zoomable preview with panning and color picking.
   - `context_menu.py` draws right-click menus inside the window.
+  - `crop_dialog.py` asks which part of an image to import.
   - `color_panel.py` is a scrollable list of color swatches.
   - `preset_bar.py` saves, loads, and deletes color presets.
 - `utils/` contains code that does not depend on the window:
   - `segmentation.py` tells walls from paths and finds the connected regions.
   - `result_images.py` draws the bitmap and the regions.
   - `similar_colors.py` merges similar colors picked together.
+  - `source_image.py` holds the imported part of an image.
   - `outline.py` finds what lies outside the maze's outline.
   - `colors.py` formats and sorts colors.
   - `presets.py` reads and writes the presets file.
   - `png_io.py` reads PNG images.
-- `tests/` contains the tests, one file per module plus `test_viewer.py`, which
-  drives the real window and is skipped without a display.
 - `presets.json` contains the saved color presets.
 
-## Development
-
-Run the tests from the repo folder:
-
-```sh
-python -m unittest discover tests
-```
+## Packaging
 
 Package a standalone executable:
 

@@ -6,26 +6,31 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import numpy as np
 from PIL import Image
 
 from ui.color_panel import ColorPanel
 from ui.context_menu import ContextMenu
+from ui.crop_dialog import ask_crop
 from ui.image_preview import ImagePreview
 from ui.preset_bar import PresetBar
 from utils.colors import ColorRange
-from utils.outline import outside_outline
 from utils.png_io import read_png
 from utils.presets import Preset, presets_path
 from utils.result_images import bitmap_image, regions_image
-from utils.segmentation import NEUTRAL_THRESHOLD, count_colors, segment_by_color
+from utils.segmentation import NEUTRAL_THRESHOLD, segment_by_color
 from utils.similar_colors import merge_similar
+from utils.source_image import SourceImage
+
+# The ground and wall colors.
+ColorLists = tuple[tuple[ColorRange, ...], tuple[ColorRange, ...]]
 
 PROCESS_DELAY_MS = 150
 # Holding a key can repeat as quick releases and presses, so releases must last.
 KEY_RELEASE_DELAY_MS = 60
 # Loaded at startup, if it exists.
 DEFAULT_PRESET = "tlo"
-DEFAULT_RADIUS = "0"
+DEFAULT_RADIUS = "2"
 DEFAULT_CONNECTIVITY = "4"
 DEFAULT_MINIMUM = "1"
 # Merged colors stand for a range of shades, so they need more tolerance.
@@ -39,11 +44,14 @@ class MazeViewer(tk.Tk):
         self.geometry("1200x780")
         self.minsize(1000, 560)
 
-        self.source_path: Path | None = None
-        self.rgb: bytes | None = None
+        self.source: SourceImage | None = None
         # The preset's outline colors. The outline and all around it are masked out.
         self.outline: tuple[ColorRange, ...] = ()
         self.picking_panel: ColorPanel | None = None
+        self.colors: ColorLists = ((), ())
+        # Earlier colors, oldest first, each with the threshold that the change
+        # after them raised, if it did.
+        self.color_history: list[tuple[ColorLists, int | None]] = []
         self.process_after_id: str | None = None
         self.hide_original_after_id: str | None = None
         # The original is shown over the preview under the pointer while space is held.
@@ -56,6 +64,8 @@ class MazeViewer(tk.Tk):
         self.bind("<Button-1>", self._on_click)
         self.bind("<KeyPress-space>", self._on_space_press)
         self.bind("<KeyRelease-space>", self._on_space_release)
+        for sequence in ("<Control-z>", "<Control-Lock-Z>"):
+            self.bind(sequence, self._on_undo_key)
         # These also receive the events of every widget in the window.
         self.bind("<Enter>", self._on_pointer_enter)
         self.bind("<Leave>", lambda _event: self._set_hovered_preview(None))
@@ -82,10 +92,10 @@ class MazeViewer(tk.Tk):
         colors = ttk.Frame(controls)
         colors.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.ground_panel = ColorPanel(
-            colors, "Ground", self.toggle_picking, self._schedule_process
+            colors, "Ground", self.toggle_picking, self._on_colors_changed
         )
         self.wall_panel = ColorPanel(
-            colors, "Walls", self.toggle_picking, self._schedule_process
+            colors, "Walls", self.toggle_picking, self._on_colors_changed
         )
         self.color_panels = (self.ground_panel, self.wall_panel)
         for column, panel in enumerate(self.color_panels):
@@ -219,13 +229,17 @@ class MazeViewer(tk.Tk):
         if not filename:
             return
 
-        source_path = Path(filename)
+        path = Path(filename)
         try:
-            image = read_png(source_path)
+            image = read_png(path)
         except Exception as error:
             messagebox.showerror(
                 "Could not open image", f"Choose a valid PNG image.\n\n{error}"
             )
+            return
+
+        box = ask_crop(self, image)
+        if box is None:
             return
 
         for preview in self.previews:
@@ -234,9 +248,9 @@ class MazeViewer(tk.Tk):
             panel.enable_picking()
         self._set_picking(None)
 
-        self.source_path = source_path
-        self.rgb = image.tobytes()
-        print(f"Loaded {source_path.name} · {image.width} × {image.height}")
+        self.source = SourceImage(path, image, box)
+        image = self.source.image
+        print(f"Loaded {path.name} · {image.width} × {image.height}")
         self.input_preview.set_image(image)
         self.binary_preview.overlay = self.regions_preview.overlay = image
         self.process()
@@ -244,12 +258,12 @@ class MazeViewer(tk.Tk):
     def save_image(self, title: str) -> None:
         """Save the image shown in the preview with the given title."""
         preview = next(p for p in self.previews if p.cget("text") == title)
-        if preview.image is None or self.source_path is None:
+        if preview.image is None or self.source is None:
             return
 
         filename = filedialog.asksaveasfilename(
             defaultextension=".png",
-            initialfile=f"{self.source_path.stem}-{title.lower()}.png",
+            initialfile=f"{self.source.path.stem}-{title.lower()}.png",
             filetypes=(("PNG image", "*.png"),),
         )
         if not filename:
@@ -320,10 +334,12 @@ class MazeViewer(tk.Tk):
 
     def _apply_preset(self, preset: Preset) -> None:
         self.outline = preset.outline
-        self.ground_panel.replace(preset.ground)
-        self.wall_panel.replace(preset.wall)
+        self._replace_colors((preset.ground, preset.wall))
+        self.color_history.clear()
         self._set_threshold(preset.threshold)
         self.threshold_chosen = True
+        # The outline or threshold can differ even if the colors do not.
+        self._schedule_process()
 
     # Color picking
 
@@ -352,7 +368,7 @@ class MazeViewer(tk.Tk):
             print("Pick inside the image.")
             return
         panel = self.picking_panel
-        if panel is None or self.rgb is None:
+        if panel is None or self.source is None:
             return
 
         colors = [color for _, color in region.getcolors(region.width * region.height)]
@@ -361,13 +377,49 @@ class MazeViewer(tk.Tk):
             panel.add([(colors[0], colors[0])])
             return
 
-        merged = merge_similar(colors, count_colors(self.rgb), panel.ranges)
+        merged = merge_similar(colors, self.source.colors.count_colors(), panel.ranges)
         if not merged:
             print("Already covered by similar colors.")
             return
-        if len(merged) < len(colors) and not self.threshold_chosen:
-            self._set_threshold(MERGED_THRESHOLD)
+        threshold = self.threshold
         panel.add((color, color) for color in merged)
+        if (
+            len(merged) < len(colors)
+            and not self.threshold_chosen
+            and threshold != MERGED_THRESHOLD
+        ):
+            self._set_threshold(MERGED_THRESHOLD)
+            self.color_history[-1] = (self.color_history[-1][0], threshold)
+
+    def _on_colors_changed(self) -> None:
+        colors = tuple(tuple(panel.ranges) for panel in self.color_panels)
+        if colors != self.colors:
+            self.color_history.append((self.colors, None))
+            self.colors = colors
+        self._schedule_process()
+
+    def _replace_colors(self, colors: ColorLists) -> None:
+        """Change both lists without adding to the history."""
+        history = self.color_history.copy()
+        for panel, ranges in zip(self.color_panels, colors):
+            if tuple(panel.ranges) != ranges:
+                panel.replace(ranges)
+        self.color_history = history
+
+    def undo_colors(self) -> None:
+        """Take back the last time colors were picked or removed."""
+        if not self.color_history:
+            print("Nothing to undo.")
+            return
+        colors, raised_from = self.color_history.pop()
+        self._replace_colors(colors)
+        # Leave the threshold alone if the user has changed it since.
+        if raised_from is not None and not self.threshold_chosen:
+            self._set_threshold(raised_from)
+
+    def _on_undo_key(self, event: tk.Event) -> None:
+        if event.widget.winfo_class() != "TEntry":
+            self.undo_colors()
 
     # Segmentation
 
@@ -391,7 +443,7 @@ class MazeViewer(tk.Tk):
 
     def _schedule_process(self) -> None:
         """Process soon, combining rapid setting changes into one update."""
-        if self.rgb is None:
+        if self.source is None:
             return
         self._cancel_scheduled_process()
         self.process_after_id = self.after(PROCESS_DELAY_MS, self.process)
@@ -411,7 +463,7 @@ class MazeViewer(tk.Tk):
 
     def process(self) -> None:
         self._cancel_scheduled_process()
-        if self.rgb is None or self.input_preview.image is None:
+        if self.source is None:
             return
 
         minimum = self._minimum_region()
@@ -420,36 +472,31 @@ class MazeViewer(tk.Tk):
             print("Min. size must be a whole number, 1 or more. Results not updated.")
             return
 
-        size = width, height = self.input_preview.image.size
         try:
-            masked = None
-            if self.outline:
-                masked = outside_outline(width, height, self.rgb, self.outline)
-                if masked is None:
-                    print("No closed outline found, so nothing is masked out.")
-            mask, labels, region_sizes = segment_by_color(
-                width,
-                height,
-                self.rgb,
+            outside = self.source.outside(self.outline)
+            labels, region_sizes = segment_by_color(
+                self.source.colors,
                 self.ground_panel.ranges,
                 self.wall_panel.ranges,
                 self.threshold,
                 int(self.radius.get()),
                 int(self.connectivity.get()),
                 minimum,
-                masked,
+                outside,
             )
-            bitmap = bitmap_image(size, mask, masked)
-            regions = regions_image(size, labels, masked)
+            bitmap = bitmap_image(labels > 0, outside)
+            regions = regions_image(labels, len(region_sizes), outside)
         except Exception as error:
             messagebox.showerror("Segmentation error", str(error))
             return
 
         self.binary_preview.set_image(bitmap)
         self.regions_preview.set_image(regions)
+        if self.outline and outside is None:
+            print("No closed outline found, so nothing is masked out.")
         self._show_summary(region_sizes)
 
-    def _show_summary(self, region_sizes: list[int]) -> None:
+    def _show_summary(self, region_sizes: np.ndarray) -> None:
         ground, walls = (len(panel.ranges) for panel in self.color_panels)
         if not ground:
             print("Pick a ground color.")
@@ -457,7 +504,7 @@ class MazeViewer(tk.Tk):
 
         print(
             f"{ground} ground, {walls} wall colors · {len(region_sizes)} regions · "
-            f"largest {max(region_sizes, default=0)} px"
+            f"largest {region_sizes.max(initial=0)} px"
         )
 
 
