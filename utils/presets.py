@@ -19,6 +19,10 @@ class Preset:
     threshold: int
     # Colors of a line around the maze. It is masked out, with everything outside it.
     outline: tuple[ColorRange, ...] = ()
+    # The app's defaults, which also apply to older presets without these settings.
+    smoothing: int = 2
+    connectivity: int = 4
+    min_size: int = 1
 
     def sorted(self) -> Preset:
         """Return this preset with sorted colors and no duplicates."""
@@ -45,6 +49,12 @@ def _parse_range(text: str) -> ColorRange:
     return tuple(bytes.fromhex(low)), tuple(bytes.fromhex(high))
 
 
+def _parse_connectivity(value: int) -> int:
+    if value not in (4, 8):
+        raise ValueError(f"invalid connectivity {value!r}")
+    return value
+
+
 def load_presets(path: Path) -> dict[str, Preset]:
     """Read all presets. Raise ValueError if the file is damaged."""
     try:
@@ -59,6 +69,11 @@ def load_presets(path: Path) -> dict[str, Preset]:
                 wall=tuple(map(_parse_range, entry["wall"])),
                 threshold=min(255, max(0, int(entry["threshold"]))),
                 outline=tuple(map(_parse_range, entry.get("outline", ()))),
+                smoothing=min(2, max(0, int(entry.get("smoothing", Preset.smoothing)))),
+                connectivity=_parse_connectivity(
+                    entry.get("connectivity", Preset.connectivity)
+                ),
+                min_size=max(1, int(entry.get("min_size", Preset.min_size))),
             )
             for name, entry in json.loads(text).items()
         }
@@ -71,6 +86,9 @@ def save_presets(path: Path, presets: dict[str, Preset]) -> None:
     data = {
         name: {
             "threshold": preset.threshold,
+            "smoothing": preset.smoothing,
+            "connectivity": preset.connectivity,
+            "min_size": preset.min_size,
             "ground": [range_text(entry, "-") for entry in preset.ground],
             "wall": [range_text(entry, "-") for entry in preset.wall],
         }

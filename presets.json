@@ -1,6 +1,9 @@
 {
   "tlo": {
     "threshold": 35,
+    "smoothing": 1,
+    "connectivity": 4,
+    "min_size": 1,
     "ground": [
       "#1e1e18-#76827a",
       "#6e6e58-#b4b4b4",

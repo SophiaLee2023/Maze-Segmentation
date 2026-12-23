@@ -21,7 +21,7 @@ class PresetBar(ttk.Frame):
         self.path = path
         self.get_current = get_current
         self.apply = apply
-        # The preset last saved or loaded, to detect unsaved color changes.
+        # The preset last saved or loaded, to detect unsaved changes.
         self.active_name = ""
         self.active_preset: Preset | None = None
 
@@ -107,14 +107,14 @@ class PresetBar(ttk.Frame):
             print(f"Deleted “{name}”.")
 
     def _confirm_replace(self, name: str) -> bool:
-        """Ask before discarding colors that are not saved in a preset."""
+        """Ask before discarding colors and settings that are not saved."""
         current = self.get_current()
         has_colors = current.ground or current.wall
         if not has_colors or current == self.active_preset:
             return True
         return messagebox.askyesno(
-            "Replace colors?",
-            f"Load “{name}” and lose your unsaved colors?",
+            "Replace settings?",
+            f"Load “{name}” and lose your unsaved changes?",
         )
 
     def _activate(self, name: str, preset: Preset | None) -> None:

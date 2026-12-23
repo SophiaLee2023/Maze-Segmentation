@@ -1,4 +1,4 @@
-"""Zoomable, pannable image preview with color picking."""
+"""Zoomable, pannable image preview with color picking and routes."""
 from __future__ import annotations
 
 import math
@@ -19,9 +19,14 @@ ZOOM_DELAY_MS = 16
 # Pointer movement, in screen pixels, up to which a press still counts as a click.
 CLICK_TOLERANCE = 3
 FIT_MARGIN = 8
+ROUTE_COLOR = "#ff0000"
+ROUTE_WIDTH = 3
+ROUTE_END_RADIUS = 4
 
 # Called with the picked part of the image, or None for a pick outside it.
 PickCallback = Callable[[Image.Image | None], None]
+# Called with the (x, y) of the clicked image pixel, or None for a click outside it.
+ClickCallback = Callable[[tuple[int, int] | None], None]
 
 
 class ImagePreview(ttk.LabelFrame):
@@ -50,6 +55,10 @@ class ImagePreview(ttk.LabelFrame):
         # The image point to keep under a canvas point: (x, y, canvas x, canvas y).
         self._zoom_anchor: tuple[float, float, float, float] | None = None
 
+        # The (x, y) image pixels where the route drawn over the image turns.
+        self.route: list[tuple[int, int]] = []
+
+        self._on_click: ClickCallback | None = None
         self._on_pick: PickCallback | None = None
         self._pick_box: int | None = None
         self._drag_start: tuple[int, int] | None = None
@@ -118,6 +127,7 @@ class ImagePreview(ttk.LabelFrame):
         self.canvas.configure(scrollregion=(0, 0, 1, 1))
         self.image = None
         self.overlay = None
+        self.route = []
         self._overlay_shown = False
         self.scale = 1.0
         self.fits_window = True
@@ -134,6 +144,37 @@ class ImagePreview(ttk.LabelFrame):
             self._overlay_shown = shown
             self._render()
 
+    def show_route(self, route: list[tuple[int, int]]) -> None:
+        """Draw a line through image pixels, with a dot at each end.
+
+        A single pixel is only a dot, and an empty list removes the route.
+        """
+        self.route = route
+        self._draw_route()
+
+    def _draw_route(self) -> None:
+        self.canvas.delete("route")
+        if not self.route or self.image is None:
+            return
+
+        x_ratio = self.displayed_size[0] / self.image.width
+        y_ratio = self.displayed_size[1] / self.image.height
+        points = [((x + 0.5) * x_ratio, (y + 0.5) * y_ratio) for x, y in self.route]
+        if len(points) > 1:
+            self.canvas.create_line(
+                points, fill=ROUTE_COLOR, width=ROUTE_WIDTH, tags="route"
+            )
+        for x, y in (points[0], points[-1]):
+            self.canvas.create_oval(
+                x - ROUTE_END_RADIUS,
+                y - ROUTE_END_RADIUS,
+                x + ROUTE_END_RADIUS,
+                y + ROUTE_END_RADIUS,
+                fill=ROUTE_COLOR,
+                outline="white",
+                tags="route",
+            )
+
     def _show(self) -> None:
         """Apply the current zoom scale and draw the image."""
         self.displayed_size = (
@@ -143,6 +184,7 @@ class ImagePreview(ttk.LabelFrame):
         self.canvas.configure(scrollregion=(0, 0, *self.displayed_size))
         self.zoom_text.set(f"{self.scale * 100:.0f}%")
         self._render()
+        self._draw_route()
 
     def _schedule_render(self) -> None:
         if self._render_after_id is None:
@@ -269,15 +311,24 @@ class ImagePreview(ttk.LabelFrame):
         if event.width > 1 and event.height > 1 and self.fits_window:
             self.after_idle(self.fit)
 
-    # Panning and picking
+    # Panning, clicking, and picking
 
     def start_picking(self, on_pick: PickCallback) -> None:
         self._on_pick = on_pick
-        self.canvas.configure(cursor="crosshair")
+        self._reset_cursor()
 
     def stop_picking(self) -> None:
         self._on_pick = None
-        self.canvas.configure(cursor="hand2")
+        self._reset_cursor()
+
+    def set_click_handler(self, on_click: ClickCallback | None) -> None:
+        """Report clicks, while dragging still pans. None stops reporting them."""
+        self._on_click = on_click
+        self._reset_cursor()
+
+    def _reset_cursor(self) -> None:
+        aiming = self._on_pick is not None or self._on_click is not None
+        self.canvas.configure(cursor="crosshair" if aiming else "hand2")
 
     def _start_drag(self, event: tk.Event) -> None:
         # Take the keyboard from text fields, so that shortcuts work again.
@@ -314,9 +365,17 @@ class ImagePreview(ttk.LabelFrame):
             pixels = self._picked_pixels(event)
             if self._on_pick is not None:
                 self._on_pick(self.image.crop(pixels) if pixels else None)
+        elif (
+            self._on_click is not None
+            and self._drag_start is not None
+            and not self._drag_moved
+            and self.image is not None
+        ):
+            pixels = self._picked_pixels(event)
+            self._on_click(pixels[:2] if pixels else None)
 
         self._drag_start = None
-        self.canvas.configure(cursor="crosshair" if self._on_pick else "hand2")
+        self._reset_cursor()
 
     def _picked_pixels(self, event: tk.Event) -> tuple[int, int, int, int] | None:
         """Return the whole image pixels from the drag start to the pointer.

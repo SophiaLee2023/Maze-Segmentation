@@ -2,6 +2,7 @@
 """Desktop image viewer for maze segmentation."""
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -12,12 +13,14 @@ from PIL import Image
 from ui.color_panel import ColorPanel
 from ui.context_menu import ContextMenu
 from ui.crop_dialog import ask_crop
-from ui.image_preview import ImagePreview
+from ui.image_preview import CLICK_TOLERANCE, ImagePreview
 from ui.preset_bar import PresetBar
+from ui.resizable_row import ResizableRow
 from utils.colors import ColorRange
 from utils.png_io import read_png
 from utils.presets import Preset, presets_path
 from utils.result_images import bitmap_image, regions_image
+from utils.route import nearest_walkable, shortest_route
 from utils.segmentation import NEUTRAL_THRESHOLD, segment_by_color
 from utils.similar_colors import merge_similar
 from utils.source_image import SourceImage
@@ -30,9 +33,9 @@ PROCESS_DELAY_MS = 150
 KEY_RELEASE_DELAY_MS = 60
 # Loaded at startup, if it exists.
 DEFAULT_PRESET = "tlo"
-DEFAULT_RADIUS = "2"
-DEFAULT_CONNECTIVITY = "4"
-DEFAULT_MINIMUM = "1"
+DEFAULT_RADIUS = str(Preset.smoothing)
+DEFAULT_CONNECTIVITY = str(Preset.connectivity)
+DEFAULT_MINIMUM = str(Preset.min_size)
 # Merged colors stand for a range of shades, so they need more tolerance.
 MERGED_THRESHOLD = 50
 
@@ -48,6 +51,9 @@ class MazeViewer(tk.Tk):
         # The preset's outline colors. The outline and all around it are masked out.
         self.outline: tuple[ColorRange, ...] = ()
         self.picking_panel: ColorPanel | None = None
+        self.solving = False
+        # The (x, y) pixel clicked first, until the second one is clicked.
+        self.route_start: tuple[int, int] | None = None
         self.colors: ColorLists = ((), ())
         # Earlier colors, oldest first, each with the threshold that the change
         # after them raised, if it did.
@@ -111,6 +117,10 @@ class MazeViewer(tk.Tk):
         row = ttk.Frame(parent)
         row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
         ttk.Button(row, text="Open image…", command=self.open_image).pack(side="left")
+        self.solve_button = ttk.Button(
+            row, text="Solve", command=self.toggle_solving, state="disabled"
+        )
+        self.solve_button.pack(side="left", padx=(8, 0))
         self.preset_bar = PresetBar(
             row,
             presets_path(),
@@ -204,20 +214,14 @@ class MazeViewer(tk.Tk):
         return name
 
     def _build_previews(self) -> None:
-        frame = ttk.Frame(self, padding=(12, 0, 12, 12))
-        frame.pack(fill="both", expand=True)
-        frame.rowconfigure(0, weight=1)
-
+        row = ResizableRow(self)
+        row.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self.input_preview, self.binary_preview, self.regions_preview = (
-            ImagePreview(frame, title, lambda title=title: self.save_image(title))
+            ImagePreview(row, title, lambda title=title: self.save_image(title))
             for title in ("Original", "Bitmap", "Regions")
         )
         self.previews = (self.input_preview, self.binary_preview, self.regions_preview)
-        for column, preview in enumerate(self.previews):
-            frame.columnconfigure(column, weight=1, uniform="preview")
-            preview.grid(
-                row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 5, 0)
-            )
+        row.set_widgets(self.previews)
 
     # Opening and saving
 
@@ -247,6 +251,8 @@ class MazeViewer(tk.Tk):
         for panel in self.color_panels:
             panel.enable_picking()
         self._set_picking(None)
+        self._set_solving(False)
+        self.solve_button.configure(state="normal")
 
         self.source = SourceImage(path, image, box)
         image = self.source.image
@@ -330,6 +336,10 @@ class MazeViewer(tk.Tk):
             wall=tuple(self.wall_panel.ranges),
             threshold=self.threshold,
             outline=self.outline,
+            smoothing=int(self.radius.get()),
+            connectivity=int(self.connectivity.get()),
+            # Text that is not a valid size counts as the default.
+            min_size=self._minimum_region() or Preset.min_size,
         )
 
     def _apply_preset(self, preset: Preset) -> None:
@@ -338,6 +348,9 @@ class MazeViewer(tk.Tk):
         self.color_history.clear()
         self._set_threshold(preset.threshold)
         self.threshold_chosen = True
+        self.radius.set(str(preset.smoothing))
+        self.connectivity.set(str(preset.connectivity))
+        self.minimum.set(str(preset.min_size))
         # The outline or threshold can differ even if the colors do not.
         self._schedule_process()
 
@@ -421,6 +434,54 @@ class MazeViewer(tk.Tk):
         if event.widget.winfo_class() != "TEntry":
             self.undo_colors()
 
+    # Solving
+
+    def toggle_solving(self) -> None:
+        self._set_solving(not self.solving)
+        if self.solving:
+            self._clear_route()
+            print("Click the start and the end of a route in the bitmap.")
+
+    def _set_solving(self, solving: bool) -> None:
+        """Turn solving on or off. A finished route stays visible."""
+        self.solving = solving
+        self.solve_button.configure(text="Done" if solving else "Solve")
+        self.binary_preview.set_click_handler(self._add_route_end if solving else None)
+        if self.route_start is not None:
+            self._clear_route()
+
+    def _clear_route(self) -> None:
+        self.route_start = None
+        self.binary_preview.show_route([])
+
+    def _add_route_end(self, pixel: tuple[int, int] | None) -> None:
+        """Start a route at a clicked pixel, or finish the one already started."""
+        preview = self.binary_preview
+        if pixel is None:
+            print("Click inside the bitmap.")
+            return
+
+        walkable = np.asarray(preview.image) == 0
+        # Paths can be thinner than a screen pixel, so allow for a near miss.
+        reach = math.ceil(CLICK_TOLERANCE / preview.scale)
+        found = nearest_walkable(walkable, pixel[::-1], reach)
+        if found is None:
+            print("Click a path, not a wall.")
+            return
+
+        if self.route_start is None:
+            self.route_start = found[::-1]
+            preview.show_route([self.route_start])
+            return
+
+        start = self.route_start[::-1]
+        route = shortest_route(walkable, start, found, int(self.connectivity.get()))
+        self._clear_route()
+        if route is None:
+            messagebox.showerror("No route", "No route connects these two points.")
+            return
+        preview.show_route([(column, row) for row, column in route])
+
     # Segmentation
 
     def _set_threshold(self, threshold: int) -> None:
@@ -490,6 +551,8 @@ class MazeViewer(tk.Tk):
             messagebox.showerror("Segmentation error", str(error))
             return
 
+        # The walls may have changed, so the route may no longer be right.
+        self._clear_route()
         self.binary_preview.set_image(bitmap)
         self.regions_preview.set_image(regions)
         if self.outline and outside is None:

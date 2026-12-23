@@ -53,11 +53,11 @@ yourself. A click always adds the exact color.
 
 ### Presets
 
-**Save…** stores both color lists and the threshold under a name. Choose a name
+**Save…** stores both color lists and all settings under a name. Choose a name
 from **Preset** to load it again, with or without an image open. Loading
-replaces the current colors, and asks first if they are not saved. A preset
-whose colors are unsorted is sorted and saved back when loaded. **Delete**
-removes the chosen preset.
+replaces the current colors and settings, and asks first if they are not saved.
+A preset whose colors are unsorted is sorted and saved back when loaded.
+**Delete** removes the chosen preset.
 
 The `tlo` preset is loaded when the app starts, if it exists. To use another one,
 change `DEFAULT_PRESET` in `maze_viewer.py`.
@@ -95,6 +95,7 @@ walkable area. Transparent areas of the opened PNG are treated as black.
 
 - **Drag** with the left mouse button to pan a preview. While picking colors, use
   the original image's scrollbars instead.
+- **Drag the gap** between two previews to resize them.
 - **Scroll** to zoom around the pointer. The zoom level is shown in the
   bottom-right corner.
 - **Right-click** a preview for **Fit**, which shows the whole image again, and
@@ -103,17 +104,30 @@ walkable area. Transparent areas of the opened PNG are treated as black.
   original image there, at the same zoom and position. Panning and zooming still
   work.
 
+### Solving
+
+Press **Solve**, then click two points in **Bitmap** to draw the shortest route
+between them in red. An error appears if no route connects them. Click again to
+start another route, and press **Done** to stop. Dragging and scrolling still work.
+
+A click close to a path counts as on it. Zoom in to choose a point precisely. Routes
+move straight or diagonally, and pass between walls that touch at a corner only if
+**Connectivity** is 8. The route is not part of the saved image, and is removed when
+a setting changes.
+
 ## Project layout
 
 - `maze_viewer.py` is the desktop application's main window.
 - `ui/` contains its parts:
-  - `image_preview.py` is a zoomable preview with panning and color picking.
+  - `image_preview.py` is a zoomable preview with panning, color picking, and routes.
+  - `resizable_row.py` lets the previews be resized by dragging between them.
   - `context_menu.py` draws right-click menus inside the window.
   - `crop_dialog.py` asks which part of an image to import.
   - `color_panel.py` is a scrollable list of color swatches.
   - `preset_bar.py` saves, loads, and deletes color presets.
 - `utils/` contains code that does not depend on the window:
   - `segmentation.py` tells walls from paths and finds the connected regions.
+  - `route.py` finds the shortest route between two points.
   - `result_images.py` draws the bitmap and the regions.
   - `similar_colors.py` merges similar colors picked together.
   - `source_image.py` holds the imported part of an image.
