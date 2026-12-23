@@ -9,9 +9,11 @@ from tkinter import ttk
 
 from PIL import Image, ImageTk
 
+from ui.context_menu import ContextMenu
+
 MIN_ZOOM = 0.05
 MAX_ZOOM = 12.0
-BUTTON_ZOOM_FACTOR = 1.25
+BACKGROUND = "#e9edf1"
 WHEEL_ZOOM_FACTOR = 1.12
 ZOOM_DELAY_MS = 16
 # Pointer movement, in screen pixels, up to which a press still counts as a click.
@@ -25,9 +27,17 @@ PickCallback = Callable[[Image.Image | None], None]
 class ImagePreview(ttk.LabelFrame):
     """Shows one image. Drag to pan, or to pick pixels while picking is on."""
 
-    def __init__(self, parent: ttk.Frame, title: str) -> None:
+    def __init__(
+        self,
+        parent: ttk.Frame,
+        title: str,
+        on_save: Callable[[], None],
+    ) -> None:
         super().__init__(parent, text=title, padding=5)
         self.image: Image.Image | None = None
+        # Same-sized image to show instead while show_overlay is on.
+        self.overlay: Image.Image | None = None
+        self._overlay_shown = False
         self.scale = 1.0
         self.fits_window = True
         # Size of the whole image at the zoom scale currently drawn.
@@ -45,44 +55,30 @@ class ImagePreview(ttk.LabelFrame):
         self._drag_start: tuple[int, int] | None = None
         self._drag_moved = False
 
-        self.rowconfigure(1, weight=1)
+        self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
-        self._build_toolbar()
-        self._build_canvas()
+        self._build_canvas(on_save)
 
-    def _build_toolbar(self) -> None:
-        toolbar = ttk.Frame(self)
-        toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-
-        ttk.Button(
-            toolbar,
-            text="−",
-            width=3,
-            command=lambda: self.zoom(1 / BUTTON_ZOOM_FACTOR),
-        ).pack(side="left")
-        self.zoom_text = tk.StringVar(value="100%")
-        ttk.Label(
-            toolbar, textvariable=self.zoom_text, width=7, anchor="center"
-        ).pack(side="left", padx=3)
-        ttk.Button(
-            toolbar,
-            text="+",
-            width=3,
-            command=lambda: self.zoom(BUTTON_ZOOM_FACTOR),
-        ).pack(side="left")
-        ttk.Button(toolbar, text="Fit", command=self.fit).pack(side="right")
-
-    def _build_canvas(self) -> None:
+    def _build_canvas(self, on_save: Callable[[], None]) -> None:
         self.canvas = tk.Canvas(
-            self, bg="#e9edf1", highlightthickness=0, cursor="hand2"
+            self, background=BACKGROUND, highlightthickness=0, cursor="hand2"
         )
+        self.zoom_text = tk.StringVar()
+        zoom_label = tk.Label(
+            self.canvas,
+            textvariable=self.zoom_text,
+            background=BACKGROUND,
+            foreground="black",
+            padx=4,
+        )
+        zoom_label.place(relx=1, rely=1, anchor="se")
         x_scrollbar = ttk.Scrollbar(
             self, orient="horizontal", command=self.canvas.xview
         )
         y_scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
-        self.canvas.grid(row=1, column=0, sticky="nsew")
-        y_scrollbar.grid(row=1, column=1, sticky="ns")
-        x_scrollbar.grid(row=2, column=0, sticky="ew")
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        y_scrollbar.grid(row=0, column=1, sticky="ns")
+        x_scrollbar.grid(row=1, column=0, sticky="ew")
 
         def on_scroll(scrollbar: ttk.Scrollbar, first: str, last: str) -> None:
             scrollbar.set(first, last)
@@ -96,6 +92,12 @@ class ImagePreview(ttk.LabelFrame):
         self.canvas.bind("<ButtonPress-1>", self._start_drag)
         self.canvas.bind("<B1-Motion>", self._drag)
         self.canvas.bind("<ButtonRelease-1>", self._end_drag)
+        self.menu = ContextMenu(
+            self.canvas,
+            {"Fit": self.fit, "Save image…": on_save},
+            is_available=lambda _x, _y: self.image is not None,
+        )
+        self.menu.attach(zoom_label)
         self.canvas.bind("<Configure>", self._on_resize)
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.canvas.bind(sequence, self._on_mousewheel)
@@ -115,14 +117,22 @@ class ImagePreview(ttk.LabelFrame):
         self.canvas.delete("all")
         self.canvas.configure(scrollregion=(0, 0, 1, 1))
         self.image = None
+        self.overlay = None
+        self._overlay_shown = False
         self.scale = 1.0
         self.fits_window = True
         self.displayed_size = (1, 1)
-        self.zoom_text.set("100%")
+        self.zoom_text.set("")
         self._photo = None
         self._image_item = None
         self._pick_box = None
         self._drag_start = None
+
+    def show_overlay(self, shown: bool) -> None:
+        shown = shown and self.overlay is not None
+        if shown != self._overlay_shown:
+            self._overlay_shown = shown
+            self._render()
 
     def _show(self) -> None:
         """Apply the current zoom scale and draw the image."""
@@ -157,7 +167,8 @@ class ImagePreview(ttk.LabelFrame):
 
         x_ratio = self.image.width / width
         y_ratio = self.image.height / height
-        visible = self.image.resize(
+        source = self.overlay if self._overlay_shown else self.image
+        visible = source.resize(
             (right - left, bottom - top),
             resample=Image.Resampling.NEAREST,
             box=(
@@ -193,12 +204,6 @@ class ImagePreview(ttk.LabelFrame):
         )
         self.fits_window = True
         self._show()
-
-    def zoom(self, factor: float) -> None:
-        """Zoom around the center of the preview."""
-        self.zoom_at(
-            factor, self.canvas.winfo_width() / 2, self.canvas.winfo_height() / 2
-        )
 
     def zoom_at(self, factor: float, x: float, y: float) -> None:
         """Zoom while keeping the image point under a canvas point in place."""
@@ -270,6 +275,8 @@ class ImagePreview(ttk.LabelFrame):
         self.canvas.configure(cursor="hand2")
 
     def _start_drag(self, event: tk.Event) -> None:
+        # Take the keyboard from text fields, so that shortcuts work again.
+        self.canvas.focus_set()
         self._drag_start = (event.x, event.y)
         self._drag_moved = False
         if self._on_pick is not None:

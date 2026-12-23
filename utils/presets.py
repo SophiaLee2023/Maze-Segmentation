@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from utils.colors import ColorRange, range_text, sort_ranges
@@ -17,13 +17,15 @@ class Preset:
     ground: tuple[ColorRange, ...]
     wall: tuple[ColorRange, ...]
     threshold: int
+    # Colors of a line around the maze. It is masked out, with everything outside it.
+    outline: tuple[ColorRange, ...] = ()
 
     def sorted(self) -> Preset:
         """Return this preset with sorted colors and no duplicates."""
-        return Preset(
+        return replace(
+            self,
             ground=tuple(sort_ranges(self.ground)),
             wall=tuple(sort_ranges(self.wall)),
-            threshold=self.threshold,
         )
 
 
@@ -56,6 +58,7 @@ def load_presets(path: Path) -> dict[str, Preset]:
                 ground=tuple(map(_parse_range, entry["ground"])),
                 wall=tuple(map(_parse_range, entry["wall"])),
                 threshold=min(255, max(0, int(entry["threshold"]))),
+                outline=tuple(map(_parse_range, entry.get("outline", ()))),
             )
             for name, entry in json.loads(text).items()
         }
@@ -71,6 +74,11 @@ def save_presets(path: Path, presets: dict[str, Preset]) -> None:
             "ground": [range_text(entry, "-") for entry in preset.ground],
             "wall": [range_text(entry, "-") for entry in preset.wall],
         }
+        | (
+            {"outline": [range_text(entry, "-") for entry in preset.outline]}
+            if preset.outline
+            else {}
+        )
         for name, preset in presets.items()
     }
     path.parent.mkdir(parents=True, exist_ok=True)

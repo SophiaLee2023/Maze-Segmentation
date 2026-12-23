@@ -6,6 +6,7 @@ import tkinter as tk
 from collections.abc import Callable, Iterable
 from tkinter import ttk
 
+from ui.context_menu import ContextMenu, position_in_window
 from utils.colors import ColorRange, color_hex, range_text, sort_ranges
 
 SWATCH_SIZE = 18
@@ -38,11 +39,11 @@ class ColorPanel(ttk.LabelFrame):
             borderwidth=0,
             highlightthickness=0,
         )
-        self.swatches.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        self.swatches.grid(row=0, column=0, sticky="nsew")
         self.scrollbar = ttk.Scrollbar(
             self, orient="vertical", command=self.swatches.yview
         )
-        self.scrollbar.grid(row=0, column=1, rowspan=2, sticky="ns", padx=(0, 8))
+        self.scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 8))
         self.swatches.configure(yscrollcommand=self._on_scroll)
         # Placed on the window, not the panel, so that it is never clipped.
         self.tooltip = tk.Label(
@@ -65,24 +66,23 @@ class ColorPanel(ttk.LabelFrame):
 
         self.pick_button = ttk.Button(
             self,
-            text="Pick from image",
+            text="Pick",
             command=lambda: on_pick(self),
             state="disabled",
         )
-        self.pick_button.grid(row=0, column=2, sticky="ew", padx=2, pady=2)
-        self.remove_button = ttk.Button(
-            self, text="Remove", command=self.remove_selected
+        self.pick_button.grid(row=0, column=2, sticky="new", padx=2, pady=2)
+        self.menu = ContextMenu(
+            self.swatches,
+            {"Remove": self.remove_selected},
+            is_available=self._select_for_menu,
         )
-        self.remove_button.grid(row=1, column=2, sticky="ew", padx=2, pady=2)
         self._select(set())
 
     def enable_picking(self) -> None:
         self.pick_button.configure(state="normal")
 
     def set_picking(self, active: bool) -> None:
-        self.pick_button.configure(
-            text="Done picking" if active else "Pick from image"
-        )
+        self.pick_button.configure(text="Done" if active else "Pick")
 
     def add(self, ranges: Iterable[ColorRange]) -> None:
         existing = set(self.ranges)
@@ -119,7 +119,6 @@ class ColorPanel(ttk.LabelFrame):
 
     def _select(self, selected: set[int]) -> None:
         self.selected = selected
-        self.remove_button.configure(state="normal" if selected else "disabled")
         self._draw()
 
     def _columns(self) -> int:
@@ -170,9 +169,9 @@ class ColorPanel(ttk.LabelFrame):
                 width=3 if selected else 1,
             )
 
-    def _swatch_at(self, event: tk.Event) -> int | None:
-        column = event.x // SWATCH_PITCH
-        row = int(self.swatches.canvasy(event.y)) // SWATCH_PITCH
+    def _swatch_at(self, x: int, y: int) -> int | None:
+        column = x // SWATCH_PITCH
+        row = int(self.swatches.canvasy(y)) // SWATCH_PITCH
         index = row * self._columns() + column
         if 0 <= column < self._columns() and 0 <= index < len(self.ranges):
             return index
@@ -180,7 +179,7 @@ class ColorPanel(ttk.LabelFrame):
 
     def _on_click(self, event: tk.Event) -> None:
         self.swatches.focus_set()
-        index = self._swatch_at(event)
+        index = self._swatch_at(event.x, event.y)
         if index is None:
             self._select(set())
         elif event.state & 0x0001:  # Shift
@@ -191,6 +190,18 @@ class ColorPanel(ttk.LabelFrame):
             control_held = event.state & 0x0004
             self._select(self.selected ^ {index} if control_held else {index})
 
+    def _select_for_menu(self, x: int, y: int) -> bool:
+        """Select the right-clicked swatch, unless it is part of the selection."""
+        index = self._swatch_at(x, y)
+        if index is None:
+            return False
+        self.tooltip.place_forget()
+        self.swatches.focus_set()
+        if index not in self.selected:
+            self.selection_anchor = index
+            self._select({index})
+        return True
+
     def _on_mousewheel(self, event: tk.Event) -> str:
         scroll_up = event.num == 4 or event.delta > 0
         top = self.swatches.canvasy(0) + (-SWATCH_PITCH if scroll_up else SWATCH_PITCH)
@@ -198,15 +209,13 @@ class ColorPanel(ttk.LabelFrame):
         return "break"
 
     def _show_tooltip(self, event: tk.Event) -> None:
-        index = self._swatch_at(event)
+        index = self._swatch_at(event.x, event.y)
         if index is None:
             self.tooltip.place_forget()
             return
 
         self.tooltip.configure(text=range_text(self.ranges[index]))
-        window = self.winfo_toplevel()
-        x = event.x_root - window.winfo_rootx() + 12
-        y = event.y_root - window.winfo_rooty() + 16
-        x = min(x, window.winfo_width() - self.tooltip.winfo_reqwidth())
-        self.tooltip.place(x=x, y=y)
+        x, y = position_in_window(event)
+        right = self.winfo_toplevel().winfo_width() - self.tooltip.winfo_reqwidth()
+        self.tooltip.place(x=min(x + 12, right), y=y + 16)
         self.tooltip.lift()

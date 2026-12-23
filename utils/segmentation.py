@@ -6,16 +6,13 @@ import functools
 import itertools
 from collections.abc import Sequence
 
+import numpy as np
 from PIL import Image, ImageChops
 
 from utils.colors import Color, ColorRange
 
-# Region colors use channel values 40-245 so they stand out from black.
-COLOR_MINIMUM = 40
-COLOR_LEVELS = 206
-# Roughly COLOR_LEVELS**3 / golden ratio, and coprime with COLOR_LEVELS, so
-# consecutive labels get clearly different colors and none repeat early.
-COLOR_STEP = 5_402_887
+# At this threshold, a pixel goes to whichever of ground and wall is closer.
+NEUTRAL_THRESHOLD = 35
 
 
 @functools.lru_cache(maxsize=1)
@@ -24,6 +21,14 @@ def _palette(rgb: bytes) -> tuple[list[Color], list[int]]:
     pixels = list(zip(rgb[0::3], rgb[1::3], rgb[2::3]))
     positions = {color: index for index, color in enumerate(dict.fromkeys(pixels))}
     return list(positions), [positions[pixel] for pixel in pixels]
+
+
+@functools.lru_cache(maxsize=1)
+def count_colors(rgb: bytes) -> dict[Color, int]:
+    """Return how many pixels have each distinct color."""
+    colors, pixel_colors = _palette(rgb)
+    counts = collections.Counter(pixel_colors)
+    return {color: counts[index] for index, color in enumerate(colors)}
 
 
 @functools.lru_cache(maxsize=1024)
@@ -64,10 +69,14 @@ def color_threshold_mask(
     wall_ranges: Sequence[ColorRange],
     threshold: int,
 ) -> bytearray:
-    """Mark pixels that match a ground color better than any wall color.
+    """Mark pixels that match the ground colors.
 
-    Walkable pixels are within the threshold of a ground range and strictly
-    closer to it than to every wall range, so walls win ties.
+    Walkable pixels are within the threshold of a ground range. If there are
+    wall ranges, the threshold also sets how ground and wall compete: at
+    NEUTRAL_THRESHOLD the closer one wins, and walls win ties. Each step above
+    gives ground a head start of 1, and each step below requires it to be closer
+    by 1 more. Without this, walls would cancel out the threshold whenever the
+    color lists cover most of the image.
     """
     if not ground_ranges:
         return bytearray(width * height)
@@ -76,8 +85,9 @@ def color_threshold_mask(
     ground_distances = _palette_distances(rgb, tuple(ground_ranges))
     if wall_ranges:
         wall_distances = _palette_distances(rgb, tuple(wall_ranges))
+        head_start = threshold - NEUTRAL_THRESHOLD
         walkable = [
-            ground <= threshold and ground < wall
+            ground <= threshold and ground < wall + head_start
             for ground, wall in zip(ground_distances, wall_distances)
         ]
     else:
@@ -186,12 +196,19 @@ def segment_by_color(
     noise_radius: int,
     connectivity: int,
     min_region: int,
+    masked: np.ndarray | None = None,
 ) -> tuple[bytearray, list[int], list[int]]:
-    """Create a color-based walkability mask and connected-region labels."""
+    """Create a color-based walkability mask and connected-region labels.
+
+    Pixels that are True in `masked` are never walkable.
+    """
     mask = color_threshold_mask(
         width, height, rgb, ground_ranges, wall_ranges, threshold
     )
     mask = smooth(mask, width, height, noise_radius)
+    if masked is not None:
+        walkable = np.frombuffer(mask, np.uint8).astype(bool) & ~masked.ravel()
+        mask = bytearray(walkable.astype(np.uint8).tobytes())
     labels, region_sizes = components(mask, width, height, connectivity)
 
     if min_region > 1:
@@ -210,31 +227,3 @@ def segment_by_color(
         mask = bytearray(label > 0 for label in labels)
 
     return mask, labels, region_sizes
-
-
-def binary_pixels(mask: bytes | bytearray) -> bytes:
-    """Convert a 0/1 walkability mask to black-and-white pixel values."""
-    return bytes(255 if walkable else 0 for walkable in mask)
-
-
-def colorize_regions(labels: list[int]) -> bytes:
-    """Give each non-zero connected-region label a stable bright RGB color.
-
-    Colors are unique for up to COLOR_LEVELS**3 (about 8.7 million) regions.
-    """
-    pixels = bytearray(len(labels) * 3)
-
-    for pixel_index, label in enumerate(labels):
-        if not label:
-            continue
-
-        code = label * COLOR_STEP % COLOR_LEVELS**3
-        color = (
-            code // COLOR_LEVELS**2 + COLOR_MINIMUM,
-            code // COLOR_LEVELS % COLOR_LEVELS + COLOR_MINIMUM,
-            code % COLOR_LEVELS + COLOR_MINIMUM,
-        )
-        offset = pixel_index * 3
-        pixels[offset : offset + 3] = bytes(color)
-
-    return bytes(pixels)

@@ -16,18 +16,16 @@ class PresetBar(ttk.Frame):
         path: Path,
         get_current: Callable[[], Preset],
         apply: Callable[[Preset], None],
-        set_status: Callable[[str], None],
     ) -> None:
         super().__init__(parent)
         self.path = path
         self.get_current = get_current
         self.apply = apply
-        self.set_status = set_status
         # The preset last saved or loaded, to detect unsaved color changes.
         self.active_name = ""
         self.active_preset: Preset | None = None
 
-        ttk.Label(self, text="Color preset").pack(side="left", padx=(0, 6))
+        ttk.Label(self, text="Preset").pack(side="left", padx=(0, 6))
         self.selected_name = tk.StringVar()
         self.name_box = ttk.Combobox(
             self,
@@ -44,12 +42,12 @@ class PresetBar(ttk.Frame):
     def save(self) -> None:
         preset = self.get_current()
         if not preset.ground and not preset.wall:
-            messagebox.showinfo("No colors", "Pick some colors before saving a preset.")
+            messagebox.showinfo("No colors", "Pick some colors first.")
             return
 
         name = simpledialog.askstring(
-            "Save color preset",
-            "Preset name:",
+            "Save preset",
+            "Name:",
             initialvalue=self.active_name,
             parent=self,
         )
@@ -61,14 +59,20 @@ class PresetBar(ttk.Frame):
         if presets is None:
             return
         if name in presets and not messagebox.askyesno(
-            "Replace preset?", f"Replace the existing preset “{name}”?"
+            "Replace preset?", f"Replace “{name}”?"
         ):
             return
 
         presets[name] = preset
         if self._write(presets):
             self._activate(name, preset)
-            self.set_status(f"Saved color preset “{name}”.")
+            print(f"Saved “{name}”.")
+
+    def load_if_saved(self, name: str) -> None:
+        """Load a preset by name, or do nothing if there is none."""
+        if name in (self._read() or ()):
+            self.selected_name.set(name)
+            self.load()
 
     def load(self) -> None:
         name = self.selected_name.get()
@@ -84,14 +88,14 @@ class PresetBar(ttk.Frame):
 
         self.apply(preset)
         self._activate(name, preset)
-        self.set_status(f"Loaded color preset “{name}”.")
+        print(f"Loaded “{name}”.")
 
     def delete(self) -> None:
         name = self.active_name
         if not name:
-            self.set_status("Choose a color preset to delete first.")
+            print("Choose a preset first.")
             return
-        if not messagebox.askyesno("Delete preset?", f"Delete the preset “{name}”?"):
+        if not messagebox.askyesno("Delete preset?", f"Delete “{name}”?"):
             return
 
         presets = self._read()
@@ -100,7 +104,7 @@ class PresetBar(ttk.Frame):
         presets.pop(name, None)
         if self._write(presets):
             self._activate("", None)
-            self.set_status(f"Deleted color preset “{name}”.")
+            print(f"Deleted “{name}”.")
 
     def _confirm_replace(self, name: str) -> bool:
         """Ask before discarding colors that are not saved in a preset."""
@@ -110,8 +114,7 @@ class PresetBar(ttk.Frame):
             return True
         return messagebox.askyesno(
             "Replace colors?",
-            f"Loading “{name}” replaces your current colors, which are not saved "
-            "in a preset. Continue?",
+            f"Load “{name}” and lose your unsaved colors?",
         )
 
     def _activate(self, name: str, preset: Preset | None) -> None:
@@ -127,13 +130,13 @@ class PresetBar(ttk.Frame):
         try:
             return load_presets(self.path)
         except (OSError, ValueError) as error:
-            messagebox.showerror("Could not read color presets", str(error))
+            messagebox.showerror("Could not read presets", str(error))
             return None
 
     def _write(self, presets: dict[str, Preset]) -> bool:
         try:
             save_presets(self.path, presets)
         except OSError as error:
-            messagebox.showerror("Could not save color presets", str(error))
+            messagebox.showerror("Could not save presets", str(error))
             return False
         return True
