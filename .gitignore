@@ -1,4 +1,4 @@
 __pycache__/
 .venv/
 tests/
-map.png
+map*.png
